@@ -12,10 +12,18 @@ import numpy as np
 import pytest
 import yaml
 
-from src.federated_eval import evaluate_global_parameters, run_inprocess_fedavg
+from src.federated_eval import (
+    evaluate_global_parameters,
+    load_global_weights,
+    parameters_all_close,
+    run_inprocess_fedavg,
+)
 from tests.fl_fixtures import write_integration_fl_config
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+
+# PIPE na Windows przy kilku procesach FL powoduje deadlock (bufor pełny).
+_SUBPROCESS_STDIO = subprocess.DEVNULL
 
 
 def _free_port() -> int:
@@ -55,9 +63,8 @@ def test_fl_server_and_three_clients_one_round(tmp_path: Path) -> None:
             "3",
         ],
         cwd=PROJECT_ROOT,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
+        stdout=_SUBPROCESS_STDIO,
+        stderr=_SUBPROCESS_STDIO,
     )
     try:
         _wait_for_port("127.0.0.1", port)
@@ -75,20 +82,17 @@ def test_fl_server_and_three_clients_one_round(tmp_path: Path) -> None:
                     address,
                 ],
                 cwd=PROJECT_ROOT,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
+                stdout=_SUBPROCESS_STDIO,
+                stderr=_SUBPROCESS_STDIO,
             )
             for cid in range(3)
         ]
-        client_outputs: list[str] = []
         for proc in clients:
-            out, _ = proc.communicate(timeout=120)
-            client_outputs.append(out or "")
-            assert proc.returncode == 0, f"client failed:\n{out}"
+            proc.communicate(timeout=120)
+            assert proc.returncode == 0, "Flower client exited with non-zero code"
 
-        server_out, _ = server.communicate(timeout=120)
-        assert server.returncode == 0, f"server failed:\n{server_out}"
+        server.communicate(timeout=120)
+        assert server.returncode == 0, "Flower server exited with non-zero code"
     finally:
         if server.poll() is None:
             server.kill()
@@ -96,12 +100,82 @@ def test_fl_server_and_three_clients_one_round(tmp_path: Path) -> None:
 
 
 @pytest.mark.integration
+def test_inprocess_matches_flower_grpc_global_weights(tmp_path: Path) -> None:
+    """M3.C: po 1 rundzie wagi globalne in-process == Flower (serwer + 3 klienty)."""
+    config_path = write_integration_fl_config(tmp_path, num_rounds=1)
+    inproc_params = run_inprocess_fedavg(config_path).final_parameters
+
+    port = _free_port()
+    address = f"127.0.0.1:{port}"
+    python = sys.executable
+    weights_path = tmp_path / "flower_global.npz"
+
+    server = subprocess.Popen(
+        [
+            python,
+            "-m",
+            "src.server",
+            "--config",
+            str(config_path),
+            "--server-address",
+            address,
+            "--num-clients",
+            "3",
+            "--weights-out",
+            str(weights_path),
+            "--metrics-out",
+            str(tmp_path / "flower_metrics.json"),
+        ],
+        cwd=PROJECT_ROOT,
+        stdout=_SUBPROCESS_STDIO,
+        stderr=_SUBPROCESS_STDIO,
+    )
+    try:
+        _wait_for_port("127.0.0.1", port)
+        clients = [
+            subprocess.Popen(
+                [
+                    python,
+                    "-m",
+                    "src.client",
+                    "--cid",
+                    str(cid),
+                    "--config",
+                    str(config_path),
+                    "--server-address",
+                    address,
+                ],
+                cwd=PROJECT_ROOT,
+                stdout=_SUBPROCESS_STDIO,
+                stderr=_SUBPROCESS_STDIO,
+            )
+            for cid in range(3)
+        ]
+        for proc in clients:
+            proc.communicate(timeout=120)
+            assert proc.returncode == 0, "Flower client exited with non-zero code"
+
+        server.communicate(timeout=120)
+        assert server.returncode == 0, "Flower server exited with non-zero code"
+    finally:
+        if server.poll() is None:
+            server.kill()
+            server.communicate(timeout=10)
+
+    assert weights_path.is_file(), "server did not write --weights-out"
+    flower_params = load_global_weights(weights_path)
+    assert parameters_all_close(inproc_params, flower_params), (
+        "in-process and Flower gRPC weights differ beyond tolerance"
+    )
+
+
+@pytest.mark.integration
 def test_inprocess_fl_f1_reproducible_with_same_seed(tmp_path: Path) -> None:
     config_path = write_integration_fl_config(tmp_path, num_rounds=1)
     cfg_dict = yaml.safe_load(config_path.read_text(encoding="utf-8"))
 
-    params_a = run_inprocess_fedavg(config_path)
-    params_b = run_inprocess_fedavg(config_path)
+    params_a = run_inprocess_fedavg(config_path).final_parameters
+    params_b = run_inprocess_fedavg(config_path).final_parameters
     for left, right in zip(params_a, params_b, strict=True):
         assert np.allclose(left, right, rtol=0.0, atol=1e-6)
 

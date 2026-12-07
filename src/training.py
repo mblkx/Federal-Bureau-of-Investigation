@@ -118,6 +118,77 @@ def split_shard_holdout(
     )
 
 
+def load_client_holdout(
+    cfg: dict[str, Any],
+    client_id: int,
+    *,
+    partition: str | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Wczytaj shard klienta i zwróć (X_train, y_train, X_val, y_val, cat_val)."""
+    from src.sharding import load_shard
+
+    data_cfg = cfg["data"]
+    part = partition if partition is not None else data_cfg["shard_partition"]
+    path = shard_path(data_cfg["shards_dir"], part, client_id)
+    shard = load_shard(path)
+    if "cat" not in shard:
+        raise KeyError(f"shard {path} lacks 'cat'; re-run sharding / build_data")
+    x_tr, y_tr, _cat_tr, x_va, y_va, cat_va = split_shard_holdout(
+        shard["X"],
+        shard["y"],
+        shard["cat"],
+        int(cfg["random_seed"]),
+    )
+    return x_tr, y_tr, x_va, y_va, cat_va
+
+
+def local_fit_on_holdout(
+    local: LocalModel,
+    parameters: Sequence[np.ndarray],
+    X_train: np.ndarray,
+    y_train: np.ndarray,
+    X_eval: np.ndarray,
+    y_eval: np.ndarray,
+    *,
+    server_round: int,
+) -> tuple[list[np.ndarray], int]:
+    """Jedna lokalna runda ``fit`` — wspólna semantyka Flower i in-process (M3.C)."""
+    local.set_parameters(parameters)
+    num_examples = local.train_on(
+        X_train,
+        y_train,
+        server_round=server_round,
+    )
+    if local.is_autoencoder:
+        local.fit_threshold(X_eval, y_eval)
+    return local.get_parameters(), num_examples
+
+
+def client_local_fit_state_dict(
+    cfg: dict[str, Any],
+    client_id: int,
+    parameters: Sequence[np.ndarray],
+    server_round: int,
+    *,
+    partition: str | None = None,
+) -> tuple[OrderedDict[str, torch.Tensor], int]:
+    """Lokalny ``fit`` klienta; zwraca ``state_dict`` do ``fed_avg``."""
+    x_tr, y_tr, x_va, y_va, _cat_va = load_client_holdout(
+        cfg, client_id, partition=partition
+    )
+    local = LocalModel.from_config(cfg)
+    _params, num_examples = local_fit_on_holdout(
+        local,
+        parameters,
+        x_tr,
+        y_tr,
+        x_va,
+        y_va,
+        server_round=server_round,
+    )
+    return OrderedDict(local.model.state_dict()), num_examples
+
+
 def scalar_metrics(result: dict[str, object]) -> dict[str, float]:
     """Spłaszcz wynik ``evaluate.evaluate`` do floatów nadających się do agregacji Flower."""
     out: dict[str, float] = {}

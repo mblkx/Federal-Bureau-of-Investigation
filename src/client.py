@@ -9,13 +9,12 @@ from typing import Any
 import numpy as np
 from flwr.client import NumPyClient, start_client
 
-from src.sharding import load_shard
 from src.training import (
     LocalModel,
+    load_client_holdout,
     load_project_config,
+    local_fit_on_holdout,
     server_round_from_config,
-    shard_path,
-    split_shard_holdout,
 )
 
 
@@ -61,15 +60,16 @@ class NSLKDDClient(NumPyClient):
         3. Dla AE dobierz próg na lokalnej walidacji (max F1) — próg nie jest agregowany.
         4. Zwróć nowe wagi, ``num_examples`` oraz pusty słownik metryk.
         """
-        self.local.set_parameters(parameters)
-        num_examples = self.local.train_on(
+        updated, num_examples = local_fit_on_holdout(
+            self.local,
+            parameters,
             self.X_train,
             self.y_train,
+            self.X_eval,
+            self.y_eval,
             server_round=server_round_from_config(config),
         )
-        if self.local.is_autoencoder:
-            self.local.fit_threshold(self.X_eval, self.y_eval)
-        return self.local.get_parameters(), num_examples, {}
+        return updated, num_examples, {}
 
     def evaluate(
         self,
@@ -99,18 +99,7 @@ def build_client(client_id: int, config_path: str | Path) -> NSLKDDClient:
     3. Zbuduj ``LocalModel`` (MLP lub AE wg configu) i opakuj dane w ``NSLKDDClient``.
     """
     cfg = load_project_config(config_path)
-    data_cfg = cfg["data"]
-    path = shard_path(data_cfg["shards_dir"], data_cfg["shard_partition"], client_id)
-    shard = load_shard(path)
-    if "cat" not in shard:
-        raise KeyError(f"shard {path} lacks 'cat'; re-run sharding / build_data")
-
-    X_tr, y_tr, _cat_tr, X_va, y_va, cat_va = split_shard_holdout(
-        shard["X"],
-        shard["y"],
-        shard["cat"],
-        int(cfg["random_seed"]),
-    )
+    X_tr, y_tr, X_va, y_va, cat_va = load_client_holdout(cfg, client_id)
     local = LocalModel.from_config(cfg)
     return NSLKDDClient(
         local=local,

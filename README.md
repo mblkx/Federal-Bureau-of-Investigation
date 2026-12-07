@@ -3,6 +3,7 @@
 Projekt z Zaawansowanych Technik Kryptografii i Kryptoanalizy oraz Metod Sztucznej Inteligencji w Cyberbezpieczeństwie — rozproszona detekcja anomalii (FedAvg) na NSL-KDD.
 
 Plan realizacji: [docs/PLAN_REALIZACJI.md](docs/PLAN_REALIZACJI.md).  
+Model zagrożeń: [docs/threat_model.md](docs/threat_model.md).  
 Protokół metryk: [docs/evaluation_protocol.md](docs/evaluation_protocol.md).  
 Trening / FedAvg (szczegóły): [docs/TRAINING.md](docs/TRAINING.md).
 
@@ -25,9 +26,13 @@ Licencja NSL-KDD wprost pozwala na mirrorowanie. W projekcie wykorzystano mirror
 
 **Baseline scentralizowany i lokalny (M2.4)** — `python -m src.run_baselines` zapisuje metryki walidacyjne i `KDDTest+` do `results/baselines/` (centralized + 3 klientów × partycje × MLP/AE).
 
-**Serwer i federacja (M3, szkielet)** — Flower FedAvg (`src/server.py`) lub in-process (`src/run_federated.py`) → `results/metrics.json`.
+**FedAvg i logi rund (M3)** — In-process: `src/run_federated.py` (`--rounds-log-out`, `--architecture mlp|autoencoder`). Po każdej rundzie: metryki na `KDDTest+` (`by_category`: DoS, Probe, …) oraz walidacja federacyjna. Wspólny lokalny `fit` z klientem Flower (`local_fit_on_holdout`, M3.C). Demo transportu: `src/server.py` + `src/client.py` ([TRAINING.md](docs/TRAINING.md)).
 
-**Testy** — `pytest`, `pytest -m integration`, privacy smoke: [docs/privacy_protocol.md](docs/privacy_protocol.md).
+**Model zagrożeń (M3.5)** — [docs/threat_model.md](docs/threat_model.md) (honest-but-curious server, aktywa, Kerckhoffs); protokół kanału: [docs/privacy_protocol.md](docs/privacy_protocol.md).
+
+**Artefakty federacji (IID, `local_epochs: 1`, 5 rund)** — `results/federated/`: m.in. `iid_mlp_*` i `iid_ae_*` (JSON rund, final, wagi NPZ). Wykres F1: `python -m src.plot_federated_curves --rounds-log-in …`. Przykładowe F1 na `KDDTest+`: MLP ≈ 0,79, AE ≈ 0,63 (kryterium 0,89 — do strojenia w M4).
+
+**Testy** — `pytest`, `pytest -m integration` (serwer + 3 klienty, parity in-process ↔ Flower), `tests/test_fl_parity.py`, privacy smoke: [docs/privacy_protocol.md](docs/privacy_protocol.md).
 
 ## Szybki start (surowy dataset → wyniki)
 
@@ -53,14 +58,23 @@ python -m src.run_baselines
 python -m src.training --cid 0
 python -m src.training --cid 0 --architecture autoencoder
 
-# M3 (szkielet): FedAvg in-process + KDDTest+
-python -m src.run_federated \
-  --metrics-out results/metrics.json \
-  --weights-out results/global_model.npz
+# M3: FedAvg in-process + log rund (MLP)
+py -m src.run_federated `
+  --metrics-out results\federated\iid_mlp_final.json `
+  --weights-out results\federated\iid_mlp_global.npz `
+  --rounds-log-out results\federated\iid_mlp_rounds.json
 
-# Albo: serwer + 3 klienty
-# python -m src.server
-# python -m src.client --cid 0|1|2 --server-address localhost:8080
+# M3: to samo dla autoencodera
+py -m src.run_federated --architecture autoencoder `
+  --metrics-out results\federated\iid_ae_final.json `
+  --weights-out results\federated\iid_ae_global.npz `
+  --rounds-log-out results\federated\iid_ae_rounds.json
+
+py -m src.plot_federated_curves --rounds-log-in results\federated\iid_mlp_rounds.json
+
+# Albo: serwer + 3 klienty (demo Flower)
+# py -m src.server --metrics-out results\metrics.json --weights-out results\global_model.npz
+# py -m src.client --cid 0|1|2 --server-address localhost:8080
 ```
 
 Konfiguracja: `src/config.yaml` (`data.preprocessing`, `model.architecture`, `shard_partition`, epoki, rundy, …).

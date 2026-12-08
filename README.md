@@ -24,13 +24,13 @@ Licencja NSL-KDD wprost pozwala na mirrorowanie. W projekcie wykorzystano mirror
 
 **Trening lokalny (M2.1–M2.3)** — `LocalModel` (MLP lub autoencoder): holdout 80/20 na shardzie, ziarno zależne od rundy, reset Adama, AE tylko na ruchu normalnym z progiem z walidacji. Klient Flower **nie ładuje** `KDDTest+`.
 
-**Baseline scentralizowany i lokalny (M2.4)** — `python -m src.run_baselines` zapisuje metryki walidacyjne i `KDDTest+` do `results/baselines/` (centralized + 3 klientów × partycje × MLP/AE).
+**Baseline scentralizowany i lokalny (M2.4)** — `python -m src.run_baselines` zapisuje metryki walidacyjne i `KDDTest+` (centralized + 3 klientów × partycje × MLP/AE). Zapisane artefakty: [`results/m2/`](results/m2/) (domyślny katalog CLI: `results/baselines/`).
 
 **FedAvg i logi rund (M3)** — In-process: `src/run_federated.py` (`--rounds-log-out`, `--architecture mlp|autoencoder`). Po każdej rundzie: metryki na `KDDTest+` (`by_category`: DoS, Probe, …) oraz walidacja federacyjna. Wspólny lokalny `fit` z klientem Flower (`local_fit_on_holdout`, M3.C). Demo transportu: `src/server.py` + `src/client.py` ([TRAINING.md](docs/TRAINING.md)).
 
 **Model zagrożeń (M3.5)** — [docs/threat_model.md](docs/threat_model.md) (honest-but-curious server, aktywa, Kerckhoffs); protokół kanału: [docs/privacy_protocol.md](docs/privacy_protocol.md).
 
-**Artefakty federacji (IID, `local_epochs: 1`, 5 rund)** — `results/federated/`: m.in. `iid_mlp_*` i `iid_ae_*` (JSON rund, final, wagi NPZ). Wykres F1: `python -m src.plot_federated_curves --rounds-log-in …`. Przykładowe F1 na `KDDTest+`: MLP ≈ 0,79, AE ≈ 0,63 (kryterium 0,89 — do strojenia w M4).
+**Artefakty federacji (`local_epochs: 1`, 5 rund)** — [`results/federated/`](results/federated/): IID / Dirichlet / category × MLP / AE (JSON rund, final, wagi NPZ, krzywe F1). Porównanie z M2: [`results/federated/COMPARISON.md`](results/federated/COMPARISON.md). Przykładowe F1 na `KDDTest+` (IID): MLP ≈ 0,79, AE ≈ 0,63 (kryterium 0,89 — do strojenia w M4).
 
 **Testy** — `pytest`, `pytest -m integration` (serwer + 3 klienty, parity in-process ↔ Flower), `tests/test_fl_parity.py`, privacy smoke: [docs/privacy_protocol.md](docs/privacy_protocol.md).
 
@@ -51,8 +51,9 @@ python -m src.build_data --config src/config.yaml
 # Testy jednostkowe (bez wolnej integracji FL)
 pytest
 
-# M2.4: baseline scentralizowany + lokalny (MLP i AE) → results/baselines/
-python -m src.run_baselines
+# M2.4: baseline scentralizowany + lokalny (MLP i AE)
+# (zapisane artefakty w results/m2/; CLI domyślnie results/baselines/)
+python -m src.run_baselines --results-dir results/m2
 
 # Pojedynczy klient (tylko walidacja lokalna 80/20)
 python -m src.training --cid 0
